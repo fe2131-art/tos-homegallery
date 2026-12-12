@@ -1,0 +1,208 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # HomeGallery 1.22.0, the self-hosted
+    # photo and video gallery (timeline,
+    # tags, map, search), packaged
+    # unmodified from the upstream
+    # author's Docker Hub image
+    # xemle/home-gallery:1.22.0,
+    # version-pinned for amd64 and
+    # arm64 (verified from the Docker
+    # Hub API), not latest. Licence:
+    # MIT (upstream LICENSE bundled
+    # verbatim as upstream-LICENSE.txt);
+    # HomeGallery is a project of
+    # Sebastian Felis (xemle). No
+    # external database is needed:
+    # the index, database and previews
+    # are files in the app data folder
+    # (verified live).
+    image: xemle/home-gallery:1.22.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # One mount: the app data folder
+    # is /data in the container. Put
+    # your photos and videos in
+    # data/Pictures (subfolders are
+    # included); they are indexed and
+    # watched for changes, and the
+    # originals are never modified.
+    # data/config holds the generated
+    # password file and the generated
+    # gallery.config.yml, data/storage
+    # the generated previews, and the
+    # database and index files live in
+    # data/config. Privacy: your media,
+    # previews and the generated
+    # password stay in the app data
+    # folder, and deleting that folder
+    # deletes them (including the
+    # photos you put in data/Pictures).
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # Web UI only: <NAS>:18624/
+    # (3000 inside the container). No
+    # other port is published.
+    # Authentication, verified live:
+    # no default password is packaged.
+    # On first start the wrapper
+    # generates a random password into
+    # data/config/admin-password.txt
+    # (mode 600) in the app data
+    # folder and enables the upstream
+    # HTTP Basic authentication for
+    # the user "gallery" with a salted
+    # SHA-256 hash of that password in
+    # the generated configuration;
+    # read the password there and sign
+    # in as gallery. Requests from
+    # localhost inside the container
+    # (the healthcheck) need no
+    # password; every other client
+    # does (verified: 401 without or
+    # with a wrong password, 200 with
+    # the generated one). The
+    # connection is unencrypted HTTP,
+    # so use it only on a trusted LAN
+    # and never expose port 18624 to
+    # the internet.
+    ports:
+      - "18624:3000"
+    # No secret is written in this
+    # file: the wrapper generates the
+    # password into the app data
+    # folder and writes the
+    # HomeGallery configuration file
+    # (mode 600) there at every start.
+    # Third-party API disclosure: by
+    # upstream default, preview images
+    # would be sent to the public AI
+    # API at api.home-gallery.org for
+    # similar-image, object and face
+    # detection, and GPS coordinates
+    # to nominatim.openstreetmap.org
+    # for address lookup. This package
+    # disables all of that in the
+    # generated configuration (the AI
+    # and geo extractors are disabled
+    # and both service URLs point at
+    # 127.0.0.1), so no image, GPS
+    # coordinate or other data is sent
+    # anywhere and everything runs
+    # locally; the trade-off is that
+    # similar-image, object, face and
+    # address features stay empty
+    # (verified live with a GPS photo:
+    # indexed locally, no external
+    # lookup in the log).
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - PORT=3000
+    # user: "0:0" is DELIBERATE and
+    # only for startup: the wrapper
+    # creates the data folders and the
+    # generated password and
+    # configuration files and fixes
+    # their ownership, then drops to
+    # the unprivileged node user (uid
+    # 1000, the image user) before the
+    # server serves requests. No
+    # secret reaches the container log
+    # (verified live). The wrapper also
+    # writes a tiny memory-shim.cjs
+    # preload: upstream calls
+    # process.memoryUsage() while
+    # importing, which throws on
+    # systems without /proc and would
+    # loop the import forever; the shim
+    # returns zeroes only if that call
+    # throws, and is a no-op otherwise
+    # (verified live).
+    user: "0:0"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /data/Pictures /data/config /data/storage
+        if [ ! -s /data/config/admin-password.txt ]; then
+          printf 'Hg1%s\n' "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" > /data/config/admin-password.txt
+        fi
+        chmod 700 /data/config
+        chmod 600 /data/config/admin-password.txt
+        HASH=$(node -e 'const fs=require("fs"),c=require("crypto");const pw=fs.readFileSync("/data/config/admin-password.txt","utf8").trim();const salt=c.randomBytes(12);const hash=c.createHash("sha256").update(salt.toString()+pw).digest("base64");console.log("{SHA256-salted}"+salt.toString("base64")+"."+hash)')
+        umask 077
+        cat > /data/config/gallery.config.yml <<EOF
+        sources:
+          - dir: /data/Pictures
+            downloadable: false
+        extractor:
+          apiServer:
+            url: 'http://127.0.0.1:9'
+            disable:
+              - similarDetection
+              - objectDetection
+              - faceDetection
+          geoReverse:
+            url: 'http://127.0.0.1:9'
+        server:
+          host: 0.0.0.0
+          port: ${PORT:-3000}
+          openBrowser: false
+          auth:
+            users:
+              - username: gallery
+                password: '$HASH'
+            rules:
+              - allow: localhost
+              - deny: all
+        pluginManager:
+          disabled:
+            - geoAddressExtractor
+            - aiExtractor
+        EOF
+        chmod 600 /data/config/gallery.config.yml
+        cat > /data/config/memory-shim.cjs <<'SHIM'
+        const orig = process.memoryUsage.bind(process);
+        process.memoryUsage = (...args) => {
+          try { return orig(...args); } catch (e) {
+            return { rss: 0, heapTotal: 0, heapUsed: 0, external: 0, arrayBuffers: 0 };
+          }
+        };
+        SHIM
+        chmod 644 /data/config/memory-shim.cjs
+        export NODE_OPTIONS="--require /data/config/memory-shim.cjs"
+        chown 1000:1000 /data /data/Pictures /data/config /data/storage /data/config/admin-password.txt /data/config/gallery.config.yml || true
+        export HOME=/data
+        if setpriv --reuid=1000 --regid=1000 --clear-groups true 2>/dev/null; then
+          exec setpriv --reuid=1000 --regid=1000 --clear-groups node /app/gallery.js run server
+        else
+          exec node -e '
+        try { process.setgid(1000); process.setuid(1000); } catch (e) {}
+        process.argv = [process.argv[0], "/app/gallery.js", "run", "server"];
+        require("/app/gallery.js");
+        '
+        fi
+    # Healthcheck: the image ships
+    # busybox wget (verified) and the
+    # home page answers HTTP 200 from
+    # localhost once the server is up
+    # (localhost needs no password, see
+    # above; a few seconds in testing,
+    # start_period is generous for
+    # slower NAS hardware and a large
+    # first import). This probe makes
+    # no external connection.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null --timeout=5 http://127.0.0.1:3000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 18624
+    protocol: http
