@@ -100,17 +100,19 @@ services:
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - PORT=3000
-    # user: "0:0" is DELIBERATE and
-    # only for startup: the wrapper
-    # creates the data folders and the
-    # generated password and
-    # configuration files and fixes
-    # their ownership, then drops to
-    # the unprivileged node user (uid
-    # 1000, the image user) before the
-    # server serves requests. No
-    # secret reaches the container log
-    # (verified live). The wrapper also
+    # Non-root (V1 rectification):
+    # the wrapper creates the data
+    # folders and the generated
+    # password and configuration
+    # files in the app data folder
+    # (which the installer gives
+    # to uid 1000) and the server
+    # runs as the unprivileged
+    # node user (uid 1000, the
+    # image user), never as root.
+    # No secret reaches the
+    # container log (verified
+    # live). The wrapper also
     # writes a tiny memory-shim.cjs
     # preload: upstream calls
     # process.memoryUsage() while
@@ -120,7 +122,7 @@ services:
     # returns zeroes only if that call
     # throws, and is a no-op otherwise
     # (verified live).
-    user: "0:0"
+    user: "1000:1000"
     entrypoint:
       - /bin/sh
       - -c
@@ -154,7 +156,7 @@ services:
           auth:
             users:
               - username: gallery
-                password: '$HASH'
+                password: '$$HASH'
             rules:
               - allow: localhost
               - deny: all
@@ -174,7 +176,6 @@ services:
         SHIM
         chmod 644 /data/config/memory-shim.cjs
         export NODE_OPTIONS="--require /data/config/memory-shim.cjs"
-        chown 1000:1000 /data /data/Pictures /data/config /data/storage /data/config/admin-password.txt /data/config/gallery.config.yml || true
         export HOME=/data
         if setpriv --reuid=1000 --regid=1000 --clear-groups true 2>/dev/null; then
           exec setpriv --reuid=1000 --regid=1000 --clear-groups node /app/gallery.js run server
